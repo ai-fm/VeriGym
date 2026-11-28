@@ -9,7 +9,7 @@
 
 - Our artifact is permanently available on [Zenodo](), DOI: 
 - Our maintained repository is publicly available online on [GitHub](https://github.com/ai-fm/VeriGym).
-- You can find our publicly available documentation [online](https://ai-fm.github.io/VeriGym/) (recommended for re-use), or compiled as part of the Zenodo artifact (open with `Verigym/docs/index.html`).
+- You can find our publicly available documentation [online](https://ai-fm.github.io/VeriGym/) (recommended for re-use), or compiled as part of the Zenodo artifact (open with `documentation/index.html`).
 
 ## Setting up and running the Artifact
 
@@ -220,7 +220,7 @@ Next to the artifact, the `VeriGym` repository is publicly available on [GitHub]
 The documentation is also available [online](https://ai-fm.github.io/VeriGym/) and contains examples (workflows and guides), and the full API reference.
 
 - Our maintained repository is publicly available on [GitHub](https://github.com/ai-fm/VeriGym).
-- Documentation is available as compiled html files in the Zenodo artifact in `VeriGym/docs/`.
+- Documentation is available as compiled html files in the Zenodo artifact in `documentation/`.
 - Documentation is also publicly available [online](https://ai-fm.github.io/VeriGym/).
 
 **Installing the `VeriGym` Python library:** `VeryGym` is installable from **PyPi**:
