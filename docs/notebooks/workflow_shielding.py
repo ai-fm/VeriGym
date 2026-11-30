@@ -311,6 +311,7 @@ plot_compare_policy_eval([standard_reward, shielded_reward, standard_shield_rewa
 # - The agent that was shielded in training achieves lower safety violations than the agent that was trained unshielded, even when evaluated on the unshielded environment.
 
 # %%
+plt.clf()
 plot_compare_policy_eval([standard_violations, shielded_violations, standard_shield_violations, shielded_non_shield_violations], 
                          ["T:standard\nE:standard", "T:shielded\nE:shielded", "T:standard,\nE:shielded", "T:shielded\nE:standard"],
                          title="Number of safety violations across 500 evaluation episodes", ylabel="Safety Violations",

@@ -222,6 +222,8 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import to_rgba
 from matplotlib.patches import Patch
 
+plt.clf()
+
 plt.title("Comparing DQN and model checked policies")
 
 bp = plt.boxplot(
