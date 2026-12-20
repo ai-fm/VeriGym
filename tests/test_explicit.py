@@ -291,6 +291,25 @@ def test_explicit_env_vectorized_sb3(vec_env_cls):
         envs.close()
 
 
+def test_explicit_env_action_masks_are_independent() -> None:
+    """Editing a returned mask must leave earlier results and future steps intact."""
+    transitions = TransitionFunction(2, 2)
+    transitions[0][0][0] = 1.0
+    transitions[0][1][1] = 1.0
+    rewards = RewardFunction(2, 2)
+    rewards[0][1] = 7.0
+    env = AbstractedExplicitEnv(2, 2, np.array([1.0, 0.0]), transitions, rewards)
+
+    _, reset_info = env.reset(seed=0)
+    *_, step_info = env.step(0)  # Return to the same state.
+    reset_info["action_mask"][1] = 0
+    np.testing.assert_array_equal(step_info["action_mask"], [1, 1])
+
+    step_info["action_mask"][1] = 0
+    obs, reward, terminated, truncated, _ = env.step(1)
+    assert (obs, reward, terminated, truncated) == (1, 7.0, True, False)
+
+
 def test_explicit_env_sparse_action_mask():
     """
     The action mask and terminal states only store the states of the transition function, so a large
