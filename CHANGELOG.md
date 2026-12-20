@@ -22,6 +22,7 @@ The "Bump version" workflow moves the filled groups under the new version and re
 ### Changed
 
 ### Fixed
+- Explicit environments now return independent action masks so editing a past mask cannot change which actions are available.
 
 ### Removed
 

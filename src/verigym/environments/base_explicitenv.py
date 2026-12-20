@@ -286,7 +286,7 @@ class BaseExplicitEnv(VeriGymEnv, ABC):
         """
         Accumulate additional information about the environment/state: the action mask of the current state.
         """
-        return {"action_mask": self._action_mask_at(self.encode(self.state))}
+        return {"action_mask": self._action_mask_at(self.encode(self.state)).copy()}
 
     def _gather_transition_info(self, state, action, next_state):
         """
