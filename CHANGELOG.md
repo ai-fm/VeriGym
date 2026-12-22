@@ -18,6 +18,7 @@ The "Bump version" workflow moves the filled groups under the new version and re
 
 ### Added
 - First release on PyPI: `pip install verigym`
+- `generate_quantile_bins`: data-driven discretization with equally filled bins per dimension
 
 ### Changed
 

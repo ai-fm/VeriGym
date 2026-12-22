@@ -5,11 +5,12 @@ This module must not import from `abstractionmapper.py`! ; the dependency is
 one-directional (`abstractionmapper -> discretization`).
 """
 
+import warnings
 from collections.abc import Generator
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import product
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -24,6 +25,7 @@ __all__ = [
     "BinEdges",
     "generate_box_bins",
     "centered_pow_bin",
+    "generate_quantile_bins",
     "nvec_from_samples",
     "subview_iter",
 ]
@@ -499,6 +501,84 @@ class BinEdges:
 
 # --- bin generation ----------------------------------------------------------
 
+
+def _bounds_and_n_bins(
+    space: Box, n_bins: int | npt.NDArray[np.integer[Any]]
+) -> tuple[npt.NDArray, npt.NDArray, npt.NDArray]:
+    """Get the bounds of `space` and the number of bins, one entry per dimension.
+
+    Parameters
+    ----------
+    space : Box
+        The space to be binned. `Discrete` and `MultiDiscrete` are also accepted.
+    n_bins : int | array_like
+        Bins per dimension. An int is used for every dimension; an array must have
+        the same shape as `space`.
+
+    Returns
+    -------
+    tuple[npt.NDArray, npt.NDArray, npt.NDArray]
+        `(low, high, n_bins_per_dim)`, all of the same shape: `space.shape`, or
+        `(1,)` for a `Discrete` space. `low` and `high` are the smallest and largest
+        value of each dimension, both inclusive. `n_bins_per_dim` is `n_bins`
+        expanded to one entry per dimension.
+
+    Raises
+    ------
+    TypeError
+        If `space` is not a `Box`, `Discrete` or `MultiDiscrete`.
+    AssertionError
+        If `n_bins` has the wrong shape or an entry smaller than 1.
+    """
+    if isinstance(space, Box):
+        low = np.asarray(space.low)
+        high = np.asarray(space.high)
+    elif isinstance(space, Discrete):
+        # Treat a scalar Discrete space as a single-dimension space so that the
+        # returned BinEdges is nested (one BinEdge), consistent with Box spaces.
+        low = np.array([space.start])
+        high = np.array([space.start + space.n - 1])
+    elif isinstance(space, MultiDiscrete):
+        low = np.asarray(space.start)
+        high = np.asarray(space.start + space.nvec - 1)
+    else:
+        raise TypeError(f"Unknown or unsupported type for gym.Space: {type(space) = }")
+
+    if isinstance(n_bins, int):
+        n_bins_per_dim = np.full(low.shape, n_bins, dtype=np.int64)
+    else:
+        n_bins_per_dim = np.asarray(n_bins)
+    assert n_bins_per_dim.shape == low.shape, (
+        "If n_bins is an array it must have the same shape as the space"
+    )
+    assert np.all(n_bins_per_dim >= 1), "Each dimension must have at least one bin"
+    return low, high, n_bins_per_dim
+
+
+def _assemble_bin_edges(space: Box, edges: list[BinEdge]) -> BinEdges:
+    """Pack the bin edges of all dimensions into a single `BinEdges`.
+
+    `BinEdges` stores all edges in one flat array, plus the `(start, end)` range of
+    each dimension in it. E.g. the edges `[0, 1, 2]` and `[5, 6]` become
+    `edges = [0, 1, 2, 5, 6]` and `ranges = [[0, 3], [3, 5]]`.
+
+    Parameters
+    ----------
+    space : Box
+        The space the edges belong to.
+    edges : list[BinEdge]
+        One ascending array of bin edges per flattened dimension of `space`. The
+        arrays can have different lengths.
+
+    Returns
+    -------
+    BinEdges
+    """
+    offsets = np.cumsum([0] + [len(edge) for edge in edges])
+    ranges = np.lib.stride_tricks.sliding_window_view(offsets, 2)
+    return BinEdges(space=space, edges=np.concatenate(edges), ranges=ranges)
+
+
 def generate_box_bins(
     space: Box,
     bin_func: BinEdgeGenFunc,
@@ -536,39 +616,15 @@ def generate_box_bins(
     The last bin per dimension is closed, `[e_{n-1}, high]`: `high` itself (and
     any value above it) is clamped into it, see `_orig_to_idx_njit`.
     """
-    if isinstance(space, Box):
-        low = np.asarray(space.low)
-        high = np.asarray(space.high)
-    elif isinstance(space, Discrete):
-        # Treat a scalar Discrete space as a single-dimension space so that the
-        # returned BinEdges is nested (one BinEdge), consistent with Box spaces.
-        low = np.array([space.start])
-        high = np.array([space.start + space.n - 1])
-    elif isinstance(space, MultiDiscrete):
-        low = np.asarray(space.start)
-        high = np.asarray(space.start + space.nvec - 1)
-    else:
-        raise TypeError(f"Unknown or unsupported type for gym.Space: {type(space) = }")
+    low, high, n_bins_per_dim = _bounds_and_n_bins(space, n_bins)
 
-    if isinstance(n_bins, int):
-        n_bins = np.full(low.shape, n_bins, dtype=np.int64)
-    n_bins = np.asarray(n_bins)
-    assert n_bins.shape == low.shape, (
-        "If n_bins is an array it must have the same shape as the space"
-    )
-    assert np.all(n_bins >= 1), "Each dimension must have at least one bin"
-
-    edges, lengths = [], []
-    for low_, high_, n_bins_ in zip(
-        low.ravel(), high.ravel(), n_bins.ravel(), strict=True
-    ):
-        bin_edge = bin_func(low_, high_, n_bins_ + 1)
-        edges.extend(bin_edge)
-        lengths.append(len(bin_edge))
-    ranges = np.lib.stride_tricks.sliding_window_view(np.cumsum([0] + lengths), 2)
-    return BinEdges(space=space, edges=np.asarray(edges), ranges=ranges)
-
-
+    edges = [
+        bin_func(low_, high_, n_bins_ + 1)
+        for low_, high_, n_bins_ in zip(
+            low.ravel(), high.ravel(), n_bins_per_dim.ravel(), strict=True
+        )
+    ]
+    return _assemble_bin_edges(space, edges)
 
 
 def centered_pow_bin(
@@ -606,6 +662,142 @@ def centered_pow_bin(
     b = (b + 1) / 2
     b *= end - start
     return b + start
+
+
+def generate_quantile_bins(
+    space: Box,
+    dataset: list[list[tuple]],
+    n_bins: int | npt.NDArray[np.integer[Any]],
+    *,
+    element: Literal["state", "action"],
+) -> BinEdges:
+    """Build a `BinEdges` for `space` whose bins hold equally many samples per dimension.
+
+    This function is the data-driven counterpart of `generate_box_bins`: the inner bin edges are the quantiles of the samples in `dataset`, so densely visited regions get narrow bins. The outer edges are the bounds of `space`, so the bins still cover the whole space.
+    
+    May be used for state as well as action spaces, as indicated by the parameter `element`.
+
+    Parameters
+    ----------
+    space : Box
+        The space to create the `BinEdges` for. `Discrete` and `MultiDiscrete`
+        are also accepted. Every dimension must be bounded.
+    dataset : list[list[tuple]]
+        List of trajectories, as returned by `VeriGymEnv.simulate()`. Each trajectory
+        is a list of steps, and each step is a tuple
+        `(state, action, reward, next_state, terminated)`.
+        Only `state` or `action` is used, see `element`. Values outside of `space`
+        are clipped to its bounds.
+    n_bins : int | array_like
+        Bins per dimension. If an array, it must have the same shape as `space`.
+    element : {"state", "action"}, keyword-only
+        Which element of each step to bin. Must match `space`: `"state"` for the
+        observation space, `"action"` for the action space. Current implementation assumes the order 
+
+    Returns
+    -------
+    BinEdges
+        Can have fewer bins than `n_bins` in dimensions with many repeated values
+        (see Notes); the actual number is `BinEdges.n_bins`.
+
+    Raises
+    ------
+    TypeError
+        If `space` is not a `Box`, `Discrete` or `MultiDiscrete`.
+    ValueError
+        If `space` is unbounded, if `element` is invalid, or if the samples do not
+        have the shape of `space`, contain NaN, or are fewer than the bins of some
+        dimension.
+
+    Warns
+    -----
+    UserWarning
+        If a dimension gets fewer bins than requested.
+
+    Notes
+    -----
+    Each dimension is balanced on its own. The cells of the resulting grid (the
+    abstract states) are in general *not* equally filled, e.g. if dimensions are
+    correlated.
+
+    Without repeated values, the bin counts of a dimension differ by at most one
+    (if the samples have the dtype of `space`, otherwise up to rounding). Equal values always share
+    a bin, so repeated values can make bins uneven. If one value is so frequent that
+    several quantiles coincide, these are merged into one edge.
+
+    Examples
+    --------
+    >>> space = Box(low=0.0, high=100.0, shape=(1,))
+    >>> states = [[1.0], [2.0], [3.0], [4.0], [50.0], [90.0]]
+    >>> trajectory = [(state, 0, 0.0, state, False) for state in states]
+    >>> generate_quantile_bins(space, [trajectory], 2, element="state")[0].tolist()
+    [0.0, 4.0, 100.0]
+    """
+    low, high, n_bins_per_dim = _bounds_and_n_bins(space, n_bins)
+    if not (np.all(np.isfinite(low)) and np.all(np.isfinite(high))):
+        raise ValueError(
+            "Quantile bins need a bounded space, but some bounds are infinite. "
+            "Bound the space first, e.g. with `ReplaceInfObservation`."
+        )
+
+    if element not in ("state", "action"):
+        raise ValueError(f'element must be "state" or "action", got {element!r}.')
+    # step = (state, action, reward, next_state, terminated)
+    position = 0 if element == "state" else 1
+    samples = np.array(
+        [step[position] for trajectory in dataset for step in trajectory],
+        dtype=np.float64,
+    )
+    if len(samples) < n_bins_per_dim.max():
+        raise ValueError(
+            f"Cannot fill {n_bins_per_dim.max()} bins with only {len(samples)} samples."
+        )
+    if samples.shape[1:] != space.shape:
+        raise ValueError(
+            f"Each {element} in the dataset must have the shape of the space, "
+            f"{space.shape}, got {samples.shape[1:]}."
+        )
+    if np.any(np.isnan(samples)):
+        raise ValueError(f"The {element}s in the dataset must not contain NaN.")
+
+    # One row per (flattened) dimension, holding the values of all samples in it.
+    values_per_dim = samples.reshape(len(samples), -1).T
+    edges = []
+    for dim, (dim_values, low_, high_, n_bins_) in enumerate(
+        zip(values_per_dim, low.ravel(), high.ravel(), n_bins_per_dim.ravel(), strict=True)
+    ):
+        # Edges must be representable in the space, otherwise the cast in
+        # `value_to_orig` could move them into the neighbouring bin.
+        dim_values = np.sort(np.clip(dim_values, low_, high_).astype(space.dtype))
+        # Split the sorted values into `n_bins_` equally large groups. The first value
+        # of each group becomes a bin edge. The first group is skipped, as its bin
+        # starts at `low_`. E.g. 10 values in 3 bins: groups start at positions
+        # 0, 3 and 6, so the values at positions 3 and 6 become edges.
+        n_values = len(dim_values)
+        group_numbers = np.arange(1, n_bins_)
+        group_starts = group_numbers * n_values // n_bins_
+        inner = dim_values[group_starts]
+        # With repeated values, several groups can start with the same value.
+        # Keep each edge only once.
+        inner = np.unique(inner)
+        # An edge at the smallest sample would leave the bin below it empty.
+        inner = inner[inner > dim_values[0]]
+        if isinstance(space, Box):
+            inner = inner[inner < high_]
+        else:
+            # Between two integers, so that `high` can have a bin of its own.
+            # `value_to_orig` rounds up again.
+            inner = inner - 0.5
+
+        if len(inner) + 1 < n_bins_:
+            warnings.warn(
+                f"Dimension {dim} gets {len(inner) + 1} instead of {n_bins_} bins, "
+                "because of repeated values in the samples.",
+                UserWarning,
+                stacklevel=2,
+            )
+        edges.append(np.concatenate([[low_], inner, [high_]]))
+    return _assemble_bin_edges(space, edges)
 
 
 def nvec_from_samples(a: npt.NDArray):

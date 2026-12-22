@@ -4,6 +4,7 @@ Tests for `verigym.abstraction.discretization`.
 
 import gymnasium as gym
 import numpy as np
+import numpy.typing as npt
 import pytest
 from gymnasium.spaces import Box, Discrete, MultiDiscrete, Text
 
@@ -17,6 +18,7 @@ from verigym.abstraction.discretization import (
     _unravel,
     centered_pow_bin,
     generate_box_bins,
+    generate_quantile_bins,
 )
 from verigym.abstraction.gym_utils.transform_action import DiscretizeBoxAction
 from verigym.policy.randomized import RandomizedPolicy
@@ -335,6 +337,140 @@ def test_centered_pow_bin_endpoints_and_sorted():
     assert (b[mid + 1] - b[mid]) < (lin[mid + 1] - lin[mid]) or np.isclose(
         b[mid + 1] - b[mid], lin[mid + 1] - lin[mid]
     )
+
+
+# --- generate_quantile_bins ----------------------------------------------------
+
+
+def _state_dataset(samples: npt.NDArray) -> list[list[tuple]]:
+    """A dataset of two trajectories with `samples` as states and dummy other elements."""
+    steps = [(x, np.nan, 0.0, x, False) for x in samples]
+    return [steps[:3], steps[3:]]
+
+
+def _bin_counts(be: BinEdges, samples: npt.NDArray) -> list[npt.NDArray]:
+    """Count how many samples fall into each bin, separately for every dimension.
+
+    `counts[dim][k]` is the number of samples in bin `k` of dimension `dim`.
+    """
+    counts = [np.zeros(n_bins, dtype=int) for n_bins in be.n_bins]
+    for sample in samples:
+        # The sample falls into one bin per dimension.
+        bin_per_dim = be.orig_to_idx(sample).ravel()
+        for dim, k in enumerate(bin_per_dim):
+            counts[dim][k] += 1
+    return counts
+
+
+@pytest.mark.parametrize(
+    "shape, n_bins",
+    [((1,), 1), ((2,), 7), ((2, 2), np.array([[3, 4], [5, 6]]))],
+)
+@pytest.mark.parametrize("n_samples", [7, 100, 1003])
+def test_quantile_bins_are_equally_filled(shape, n_bins, n_samples):
+    """On skewed samples, the bin counts of each dimension differ by at most one, and
+    the bins still span the whole space."""
+    space = Box(low=0.0, high=50.0, shape=shape, dtype=np.float64)
+    samples = np.random.default_rng(0).exponential(size=(n_samples, *shape))
+    be = generate_quantile_bins(space, _state_dataset(samples), n_bins, element="state")
+
+    assert np.array_equal(be.nvec, np.broadcast_to(n_bins, shape))
+    for i, counts in enumerate(_bin_counts(be, samples)):
+        assert counts.max() - counts.min() <= 1
+        assert (be[i][0], be[i][-1]) == (0.0, 50.0)
+
+
+@pytest.mark.parametrize(
+    "space",
+    [
+        Box(low=-1.0, high=1.0, shape=(2,), dtype=np.float32, seed=1),
+        Box(low=0, high=255, shape=(2,), dtype=np.uint8, seed=2),
+        Discrete(20, start=-3, seed=3),
+        MultiDiscrete([15, 30], seed=4),
+    ],
+)
+def test_quantile_bins_backward_forward_roundtrip(space):
+    """The representative of every bin lies in the space and maps back to that bin."""
+    samples = np.array([space.sample() for _ in range(500)])
+    be = generate_quantile_bins(space, _state_dataset(samples), 5, element="state")
+    assert np.all(be.n_bins == 5)
+    for e in range(int(np.prod(be.n_bins))):
+        orig = be.enum_to_orig(e)
+        assert space.contains(orig)
+        assert be.orig_to_enum(orig) == e
+
+
+def test_quantile_bins_discrete_one_bin_per_value():
+    """With as many bins as values, each value (also the highest) gets its own bin."""
+    be = generate_quantile_bins(Discrete(3), _state_dataset(np.repeat([0, 1, 2], 10)), 3, element="state")
+    assert [be.orig_to_enum(x) for x in range(3)] == [0, 1, 2]
+
+
+@pytest.mark.parametrize("repeated", [-1.0, 0.0, 1.0])
+def test_quantile_bins_merge_repeated_values(repeated):
+    """A dominant value reduces the number of bins, with a warning and no empty bins."""
+    space = Box(low=-1.0, high=1.0, shape=(1,), dtype=np.float64)
+    rest = np.linspace(-0.9, 0.9, 40)
+    samples = np.concatenate([np.full(60, repeated), rest])[:, None]
+    with pytest.warns(UserWarning, match="instead of 10 bins"):
+        be = generate_quantile_bins(space, _state_dataset(samples), 10, element="state")
+    assert 1 < be.n_bins[0] < 10
+    assert np.all(np.diff(be[0]) > 0)
+    assert np.all(_bin_counts(be, samples)[0] > 0)
+
+
+def test_quantile_bins_clip_samples_outside_space():
+    """Samples outside the space do not push edges out of it."""
+    space = Box(low=-1.0, high=1.0, shape=(1,), dtype=np.float64)
+    samples = np.linspace(-2, 2, 101)[:, None]
+    with pytest.warns(UserWarning):
+        be = generate_quantile_bins(space, _state_dataset(samples), 8, element="state")
+    assert be[0][0] == -1.0 and be[0][-1] == 1.0
+    assert np.all(np.diff(be[0]) > 0)
+
+
+@pytest.mark.parametrize(
+    "high, samples, match",
+    [
+        (np.inf, np.zeros((10, 2)), "bounded"),
+        (1.0, np.zeros((10, 3)), "shape"),
+        (1.0, np.full((10, 2), np.nan), "NaN"),
+        (1.0, np.zeros((3, 2)), "only 3 samples"),
+        (1.0, np.zeros((0, 2)), "only 0 samples"),
+    ],
+)
+def test_quantile_bins_invalid_input(high, samples, match):
+    """Unbounded spaces and unusable samples are rejected."""
+    space = Box(low=-1.0, high=high, shape=(2,))
+    with pytest.raises(ValueError, match=match):
+        generate_quantile_bins(space, _state_dataset(samples), 4, element="state")
+
+
+def test_quantile_bins_invalid_element():
+    """Only states and actions can be binned."""
+    dataset = _state_dataset(np.zeros(10))
+    with pytest.raises(ValueError, match="element"):
+        generate_quantile_bins(Discrete(3), dataset, 1, element="reward")
+
+
+def test_quantile_bins_from_simulated_dataset():
+    """The dataset of `simulate()` can be used to bin both states and actions."""
+    env = verigym.GenerativeEnv.from_gymnasium(gym.make("Pendulum-v1"))
+    dataset = env.simulate(RandomizedPolicy(env), n_steps=450, verbose=False, seed=0)
+    steps = [step for trajectory in dataset for step in trajectory]
+    states = np.array([step[0] for step in steps])
+    actions = np.array([step[1] for step in steps])
+    assert states.shape == (450, 3)
+    assert actions.shape == (450, 1)
+
+    for space, samples, element in [
+        (env.observation_space, states, "state"),
+        (env.action_space, actions, "action"),
+    ]:
+        be = generate_quantile_bins(space, dataset, 5, element=element)
+        for counts in _bin_counts(be, samples):
+            assert counts.sum() == 450
+            assert counts.max() - counts.min() <= 1
 
 
 # --- _check_compatible ----------------------------------------------------------

@@ -322,7 +322,6 @@ We provide some defaults:
 - `np.linspace` — equidistant
 - `centered_pow_bin` — narrow bins in the middle, wide at the borders (e.g. a pole angle near 0)
 - your own function — must return `n_bins` ascending edges from `low` to `high`
-- data-driven — a closure returning quantiles of observed samples, so visited regions get finer bins
 
 `n_bins` may be an array, giving each dimension its own resolution.
 
@@ -331,10 +330,21 @@ We provide some defaults:
 There was a new PR, we need to update the explanation for that.
 :::
 
-:::{admonition} data-driven
-:class: warning
-Data-driven will soon be added.
-:::
+### Data-driven bins
+
+`generate_quantile_bins(space, dataset, n_bins, element=...)` places the edges at the quantiles of the states or actions in a dataset.
+Each bin of a dimension then holds about the same number of samples, so visited regions get finer bins:
+
+```python
+dataset = env.simulate(policy, n_steps=10_000)
+
+state_edges = generate_quantile_bins(env.observation_space, dataset, n_bins=10, element="state")
+state_map = bin_edges_map(env.observation_space, state_edges)
+```
+
+The dataset is a list of trajectories, whose steps are tuples `(state, action, reward, next_state, terminated)`.
+Each dimension is balanced on its own, so the abstract states (combinations of bins) are generally not equally filled.
+The space must be bounded; use `ReplaceInfObservation` for infinite bounds.
 
 ## Identity mapping: when no abstraction is needed
 

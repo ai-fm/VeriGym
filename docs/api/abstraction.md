@@ -74,6 +74,10 @@ For an a detailed guide, see the [abstraction mapping guide](../guides/abstracti
 ```
 
 ```{eval-rst}
+.. autofunction:: verigym.abstraction.discretization.generate_quantile_bins
+```
+
+```{eval-rst}
 .. autofunction:: verigym.abstraction.discretization.centered_pow_bin
 ```
 
