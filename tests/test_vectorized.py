@@ -1,5 +1,8 @@
 import os
+from contextlib import closing
+
 import gymnasium as gym
+from gymnasium.envs.toy_text.frozen_lake import FrozenLakeEnv
 from gymnasium.vector import SyncVectorEnv
 import numpy as np
 
@@ -88,14 +91,45 @@ def test_make_vec_explicit():
 
 
 def test_vec_from_gymnasium():
-    env = gym.make("FrozenLake-v1", is_slippery=False)
     num_envs = 4
+    with gym.make("FrozenLake-v1", is_slippery=False) as env:
+        for mode in ("sync", "async"):
+            vec = GenerativeEnv.vec_from_gymnasium(env, num_envs, vectorization_mode=mode)
+            with closing(vec):
+                run_vec_env_eval(vec, num_envs)
 
-    vec_env_sync = GenerativeEnv.vec_from_gymnasium(env, num_envs=num_envs, vectorization_mode="sync")
-    vec_envs_async = GenerativeEnv.vec_from_gymnasium(env, num_envs=num_envs, vectorization_mode="async")
 
-    run_vec_env_eval(vec_env_sync, num_envs)
-    run_vec_env_eval(vec_envs_async, num_envs)
+def test_vec_from_gymnasium_keeps_states_and_seeds_independent():
+    with gym.make("FrozenLake-v1", is_slippery=False) as env:
+        with closing(GenerativeEnv.vec_from_gymnasium(env, num_envs=2)) as vec:
+            vec.reset(seed=5)
+            # Both moves start at square 0. Moving down from square 1 hits a hole.
+            obs, _, terminated, _, _ = vec.step([2, 1])
+            np.testing.assert_array_equal(obs, [1, 4])
+            assert not terminated.any()
+            assert vec.np_random_seed == (5, 6)
+
+            vec.reset(seed=20, options={"reset_mask": np.array([True, False])})
+            assert vec.np_random_seed == (20, 6)
+            np.testing.assert_array_equal(vec.step([2, 1])[0], [1, 8])
+
+
+def test_vec_from_gymnasium_constructs_envs_in_workers():
+    def make_lake():
+        lake = FrozenLakeEnv(is_slippery=False)
+        lake.created_in = os.getpid()
+        return lake
+
+    spec = gym.envs.registration.EnvSpec("WorkerLake-v0", entry_point=make_lake)
+    with gym.make(spec) as env:
+        vec = GenerativeEnv.vec_from_gymnasium(
+            env, num_envs=2, vectorization_mode="async", vector_kwargs={"context": "spawn"}
+        )
+        with closing(vec):
+            owners = vec.get_attr("created_in")
+            assert os.getpid() not in owners
+            assert len(set(owners)) == 2
+
 
 def test_vec_from_stormpy():
     mdp = load_stormpy_model(PRISM_TEST)
