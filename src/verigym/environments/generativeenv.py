@@ -72,16 +72,15 @@ class GenerativeEnv(VeriGymEnv):
                            wrappers: Sequence[Callable[[Env], Wrapper]] | None = None,
                            wrapper_kwargs: list | None = None):   
         """
-        Builds vectorized GenerativeEnv from a gym environment.
+        Build independent environments from a Gymnasium environment's specification.
 
         Parameters
         ----------
         env : gym.Env
-            The base environment.
+            Each environment is created with `gym.make(env.spec)`. For async mode,
+            the specification must be serializable. The caller owns the original env.
         num_envs : int
             How many envs to contain in the vectorized env.
-        render_mode : str
-            Environment render mode.
         vectorization_mode : str
             The vectorization mode. Can be "sync" or "async"
         vector_kwargs : dict
@@ -97,10 +96,16 @@ class GenerativeEnv(VeriGymEnv):
             The vectorized GenerativeEnv.
         """
 
-        return GenerativeEnv.make_vec(num_envs=num_envs, vectorization_mode=vectorization_mode, vector_kwargs=vector_kwargs, wrappers=wrappers, wrapper_kwargs=wrapper_kwargs,
-                                      make_callback=GenerativeEnv.from_gymnasium,
-                                      env=gym.make(env.spec)
-                                      )
+        # Pass only the spec so each factory builds its own simulator in its process.
+        return GenerativeEnv.make_vec(
+            num_envs=num_envs,
+            vectorization_mode=vectorization_mode,
+            vector_kwargs=vector_kwargs,
+            wrappers=wrappers,
+            wrapper_kwargs=wrapper_kwargs,
+            make_callback=lambda spec: GenerativeEnv.from_gymnasium(gym.make(spec)),
+            spec=env.spec,
+        )
     
     @classmethod
     def from_prism(cls, prism_filepath: str, seed=None):

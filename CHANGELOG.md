@@ -22,6 +22,7 @@ The "Bump version" workflow moves the filled groups under the new version and re
 ### Changed
 
 ### Fixed
+- `GenerativeEnv.vec_from_gymnasium` now creates a separate environment per slot, including inside async workers.
 
 ### Removed
 
